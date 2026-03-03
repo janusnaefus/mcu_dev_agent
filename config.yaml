@@ -1,6 +1,6 @@
 # Basic agent configuration
 
-repo_path: "/home/jan/teensy_agent_test"
+repo_path: "/home/jan/Documents/CMRE/Projects/private/AgentMCU/teensy_agent_test"
 build_command: "platformio run"
 upload_command: "platformio run -t upload"
 
