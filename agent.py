@@ -104,6 +104,7 @@ def run_feedback_task(
     solved = False
     final_verdict = None  # "YES" or "NO"
     final_eval_text = ""
+    last_eval_text = ""
 
     for iteration in range(1, max_iterations + 1):
         log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} BEGIN")
@@ -124,13 +125,23 @@ def run_feedback_task(
                 "----- SERIAL OUTPUT (truncated) -----\n"
                 f"{last_serial_out[-4000:]}\n"
             )
+            if last_eval_text:
+                history_block += (
+                    "\nLast evaluation from previous iteration:\n"
+                    "----- EVAL START -----\n"
+                    f"{last_eval_text}\n"
+                    "----- EVAL END -----\n"
+                )
 
         user_prompt = (
             "You are editing Teensy 4.1 firmware (Arduino framework, PlatformIO).\n"
             "We are in an iterative feedback loop: you get the current file, a task, "
-            "and possibly build/serial logs from the previous attempt.\n"
-            "Modify the firmware so that the task is satisfied. Prefer small, "
-            "targeted changes and keep the code buildable.\n\n"
+            "and possibly build/serial logs and evaluations from the previous attempt.\n"
+            "Your job is to modify the firmware so that the task is satisfied.\n"
+            "Always treat the Task section as authoritative: if it conflicts with the "
+            "current code behavior, update the code to satisfy the Task exactly "
+            "(including changing string literals, timings, pin numbers, etc.).\n"
+            "Prefer small, targeted changes and keep the code buildable.\n\n"
             f"Task:\n{original_task}\n"
             f"{history_block}\n"
             "Current file src/main.cpp:\n"
@@ -231,6 +242,8 @@ def run_feedback_task(
             "ACHIEVED: <one or two short phrases about what clearly works>\n"
             "MISSING: <one or two short phrases about what is wrong or unclear>\n"
             "CONFIDENCE: <HIGH/MEDIUM/LOW>\n"
+            "NEXT_ACTION: <one or two short, concrete suggestions for how to change "
+            "the firmware in the next iteration>\n"
             "VERDICT: <YES or NO>\n"
             "YES = the task is clearly satisfied; "
             "NO = the task is not satisfied or it is unclear.\n\n"
@@ -260,8 +273,9 @@ def run_feedback_task(
         log(eval_reply)
         log("Agent> LLM EVAL RESPONSE END")
 
-        # Store last evaluation for final summary
+        # Store last evaluation for final summary and next iteration
         final_eval_text = eval_reply
+        last_eval_text = eval_reply
 
         # Parse VERDICT line
         verdict_line = ""
