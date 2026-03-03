@@ -235,15 +235,19 @@ def run_feedback_task(
         log("Agent> SERIAL OUTPUT END")
 
         # Evaluation step: ask model for structured explanation + VERDICT
+        code_snippet = new_content[-4000:]  # keep prompt size under control
+
         eval_prompt = (
             "You are evaluating whether a Teensy 4.1 firmware change satisfied a task.\n"
-            "You will receive the task description and the latest serial output after flashing.\n"
+            "You will receive the task description, the latest serial output, and the "
+            "current src/main.cpp code.\n"
             "Provide a SHORT structured assessment with the following format:\n"
             "ACHIEVED: <one or two short phrases about what clearly works>\n"
             "MISSING: <one or two short phrases about what is wrong or unclear>\n"
             "CONFIDENCE: <HIGH/MEDIUM/LOW>\n"
             "NEXT_ACTION: <one or two short, concrete suggestions for how to change "
-            "the firmware in the next iteration>\n"
+            "the firmware in the next iteration; refer to specific constants, variables, "
+            "or logic where possible>\n"
             "VERDICT: <YES or NO>\n"
             "YES = the task is clearly satisfied; "
             "NO = the task is not satisfied or it is unclear.\n\n"
@@ -251,7 +255,11 @@ def run_feedback_task(
             "Serial output:\n"
             "----- SERIAL START -----\n"
             f"{serial_out}\n"
-            "----- SERIAL END -----\n"
+            "----- SERIAL END -----\n\n"
+            "Current code (src/main.cpp, truncated):\n"
+            "----- CODE START -----\n"
+            f"{code_snippet}\n"
+            "----- CODE END -----\n"
         )
 
         log("Agent> Sending evaluation prompt to LLM...")
