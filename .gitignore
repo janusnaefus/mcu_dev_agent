@@ -1,0 +1,18 @@
+# Python venv
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# PlatformIO
+.pio/
+.disabled_pio/
+.pioenvs/
+.piolibdeps/
+
+# VSCode
+.vscode/
+
+# Logs
+*.log

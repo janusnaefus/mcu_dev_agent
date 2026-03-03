@@ -1,0 +1,10 @@
+# Basic agent configuration
+
+repo_path: "/home/jan/teensy_agent_test"
+build_command: "platformio run"
+upload_command: "platformio run -t upload"
+
+serial_port: "/dev/ttyACM0"
+serial_baud: 115200
+
+openai_model: "gpt-4.1-mini"  # placeholder, we'll wire this up later
