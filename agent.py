@@ -3,6 +3,7 @@ import sys
 import os
 import yaml
 import subprocess
+from datetime import datetime
 
 import technician
 import serial_monitor
@@ -29,7 +30,7 @@ def print_header(config):
     print(f"Serial: {config.get('serial_port')} @ {config.get('serial_baud')}")
     print(f"Model:  {config.get('openai_model')}")
     print("")
-    print("Commands: build, upload, serial [sec], ask <question>, ask-edit <file> <instruction>, task <instruction>, echo <text>, exit/quit")
+    print("Commands: build, upload, serial [sec], ask , ask-edit  , task , feedback , echo , exit/quit")
     print("")
 
 def strip_code_fences(text: str) -> str:
@@ -42,6 +43,276 @@ def strip_code_fences(text: str) -> str:
         lines = lines[:-1]
     return "\n".join(lines)
     
+def run_feedback_task(
+    instruction: str,
+    repo_path: str,
+    build_cmd: str,
+    upload_cmd: str,
+    serial_port: str,
+    serial_baud: int,
+    model_name: str,
+    system_prompt: str,
+    max_iterations: int = 5,
+) -> None:
+    """
+    Iterative feedback loop:
+    - edit src/main.cpp via LLM
+    - build, upload, read serial
+    - ask LLM if the task is solved based on serial output
+    - repeat until solved or max_iterations reached
+
+    All activity is logged with timestamps to feedback_<timestamp>.txt
+    in the repo directory. The evaluation step returns a structured
+    explanation plus a final VERDICT: YES/NO, and the last evaluation
+    is printed as a final summary at the end.
+    """
+    target_rel = "src/main.cpp"
+    path = os.path.join(repo_path, target_rel)
+    original_task = instruction
+
+    # Prepare log file
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_filename = f"feedback_{timestamp}.txt"
+    log_path = os.path.join(repo_path, log_filename)
+
+    def log(line: str = "") -> None:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        msg = f"[{ts}] {line}"
+        print(msg)
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+        except Exception as e:
+            # Fallback to console only if logging fails
+            print(f"[{ts}] Agent> [WARN] failed to write log file {log_path}: {e}")
+
+    log("Agent> Starting feedback task.")
+    log(f"Agent> Instruction: {original_task}")
+    log(f"Agent> Repo path: {repo_path}")
+    log(f"Agent> Log file: {log_path}")
+    log(f"Agent> Build command: {build_cmd}")
+    log(f"Agent> Upload command: {upload_cmd}")
+    log(f"Agent> Serial: {serial_port} @ {serial_baud} baud")
+    log(f"Agent> Model: {model_name}")
+    log(f"Agent> Max iterations: {max_iterations}")
+
+    last_build_code = None
+    last_build_out = ""
+    last_serial_out = ""
+
+    # For final summary
+    solved = False
+    final_verdict = None  # "YES" or "NO"
+    final_eval_text = ""
+
+    for iteration in range(1, max_iterations + 1):
+        log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} BEGIN")
+
+        file_content = repo_manager.read_file(path)
+        if file_content.startswith("[ERROR]"):
+            log(f"Agent> ERROR reading file {path}:")
+            log(file_content)
+            return
+
+        history_block = ""
+        if iteration > 1:
+            history_block = (
+                "\n\nPrevious attempt summary:\n"
+                f"- Last build exit code: {last_build_code}\n"
+                "----- BUILD OUTPUT (truncated) -----\n"
+                f"{last_build_out[-4000:]}\n"
+                "----- SERIAL OUTPUT (truncated) -----\n"
+                f"{last_serial_out[-4000:]}\n"
+            )
+
+        user_prompt = (
+            "You are editing Teensy 4.1 firmware (Arduino framework, PlatformIO).\n"
+            "We are in an iterative feedback loop: you get the current file, a task, "
+            "and possibly build/serial logs from the previous attempt.\n"
+            "Modify the firmware so that the task is satisfied. Prefer small, "
+            "targeted changes and keep the code buildable.\n\n"
+            f"Task:\n{original_task}\n"
+            f"{history_block}\n"
+            "Current file src/main.cpp:\n"
+            "----- FILE START -----\n"
+            f"{file_content}\n"
+            "----- FILE END -----\n\n"
+            "Return ONLY the full updated file content, no explanation."
+        )
+
+        # Log LLM code-edit prompt
+        log(f"Agent> Sending code-edit prompt to LLM (iteration {iteration})...")
+        log("Agent> LLM CODE-EDIT PROMPT START")
+        log(user_prompt)
+        log("Agent> LLM CODE-EDIT PROMPT END")
+
+        try:
+            new_content = llm_client.ask_model(
+                model=model_name,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+            )
+        except Exception as e:
+            log(f"Agent> [ERROR] LLM request failed: {e}")
+            return
+
+        new_content = strip_code_fences(new_content)
+
+        # Log LLM code-edit response
+        log(f"Agent> Received code-edit response from LLM (iteration {iteration}).")
+        log("Agent> LLM CODE-EDIT RESPONSE START")
+        log(new_content)
+        log("Agent> LLM CODE-EDIT RESPONSE END")
+
+        log("Agent> Updating file on disk...")
+        msg = repo_manager.write_file(path, new_content)
+        log(msg)
+        try:
+            subprocess.run(["git", "-C", repo_path, "add", path], check=False)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    repo_path,
+                    "commit",
+                    "-m",
+                    f"Feedback iteration {iteration}: {original_task[:40]}",
+                ],
+                check=False,
+            )
+        except Exception as e:
+            log(f"Agent> [WARN] git commit failed: {e}")
+
+        # Build
+        log("Agent> Building firmware...")
+        build_code, build_out = technician.build(repo_path, build_cmd)
+        last_build_code = build_code
+        last_build_out = build_out
+        log(f"Agent> Build exit code: {build_code}")
+        log("Agent> BUILD OUTPUT START")
+        log(build_out)
+        log("Agent> BUILD OUTPUT END")
+
+        if build_code != 0:
+            log("Agent> Build failed; including log in next iteration.")
+            log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} END (build failed)")
+            # Keep final_verdict as-is; no eval when build fails
+            continue
+
+        # Upload
+        log("Agent> Uploading firmware to Teensy...")
+        upload_code, upload_out = technician.upload(repo_path, upload_cmd)
+        log(f"Agent> Upload exit code: {upload_code}")
+        log("Agent> UPLOAD OUTPUT START")
+        log(upload_out)
+        log("Agent> UPLOAD OUTPUT END")
+
+        if upload_code != 0:
+            log("Agent> Upload failed; including log in next iteration.")
+            log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} END (upload failed)")
+            # No eval when upload fails
+            continue
+
+        # Serial
+        log("Agent> Reading serial output for 5 seconds...")
+        serial_out = serial_monitor.read_serial(
+            serial_port, serial_baud, duration_s=5.0
+        )
+        last_serial_out = serial_out
+        log("Agent> SERIAL OUTPUT START")
+        log(serial_out)
+        log("Agent> SERIAL OUTPUT END")
+
+        # Evaluation step: ask model for structured explanation + VERDICT
+        eval_prompt = (
+            "You are evaluating whether a Teensy 4.1 firmware change satisfied a task.\n"
+            "You will receive the task description and the latest serial output after flashing.\n"
+            "Provide a SHORT structured assessment with the following format:\n"
+            "ACHIEVED: <one or two short phrases about what clearly works>\n"
+            "MISSING: <one or two short phrases about what is wrong or unclear>\n"
+            "CONFIDENCE: <HIGH/MEDIUM/LOW>\n"
+            "VERDICT: <YES or NO>\n"
+            "YES = the task is clearly satisfied; "
+            "NO = the task is not satisfied or it is unclear.\n\n"
+            f"Task:\n{original_task}\n\n"
+            "Serial output:\n"
+            "----- SERIAL START -----\n"
+            f"{serial_out}\n"
+            "----- SERIAL END -----\n"
+        )
+
+        log("Agent> Sending evaluation prompt to LLM...")
+        log("Agent> LLM EVAL PROMPT START")
+        log(eval_prompt)
+        log("Agent> LLM EVAL PROMPT END")
+
+        try:
+            eval_reply = llm_client.ask_model(
+                model=model_name,
+                system_prompt=system_prompt,
+                user_prompt=eval_prompt,
+            )
+        except Exception as e:
+            log(f"Agent> [ERROR] LLM eval request failed: {e}")
+            return
+
+        log("Agent> LLM EVAL RESPONSE START")
+        log(eval_reply)
+        log("Agent> LLM EVAL RESPONSE END")
+
+        # Store last evaluation for final summary
+        final_eval_text = eval_reply
+
+        # Parse VERDICT line
+        verdict_line = ""
+        for line in eval_reply.splitlines():
+            if line.strip().upper().startswith("VERDICT"):
+                verdict_line = line
+                break
+
+        parsed_verdict = ""
+        if verdict_line:
+            # Accept "VERDICT: YES", "VERDICT YES", etc.
+            upper = verdict_line.upper()
+            if ":" in upper:
+                _, after = upper.split(":", 1)
+                parsed_verdict = after.strip()
+            else:
+                parts = upper.split()
+                if len(parts) >= 2:
+                    parsed_verdict = parts[1].strip()
+        else:
+            # Fallback: old behaviour (first token of full reply)
+            parsed_verdict = eval_reply.strip().upper().split()[0]
+
+        tokens = parsed_verdict.split()
+        if tokens and tokens[0] == "YES":
+            solved = True
+            final_verdict = "YES"
+            log("Agent> Feedback task considered SOLVED based on evaluation.")
+            log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} END (SOLVED)")
+            break
+        else:
+            final_verdict = "NO"
+            log("Agent> Feedback task not yet solved; iterating...")
+            log(f"Agent> [feedback] Iteration {iteration}/{max_iterations} END (continue)")
+
+    if not solved:
+        log("Agent> Reached maximum iterations without clear success.")
+        if final_verdict is None:
+            final_verdict = "NO"
+
+    # Final summary for the user
+    log("Agent> Feedback task finished.")
+    log(f"Agent> FINAL VERDICT: {final_verdict}")
+    if final_eval_text:
+        log("Agent> FINAL EVALUATION SUMMARY START")
+        for line in final_eval_text.splitlines():
+            log(line)
+        log("Agent> FINAL EVALUATION SUMMARY END")
+    else:
+        log("Agent> No evaluation text available.")
+    log(f"Agent> Final log file: {log_path}")
 
 def main():
 
@@ -276,6 +547,24 @@ def main():
             serial_out = serial_monitor.read_serial(serial_port, serial_baud, duration_s=5.0)
             print(serial_out)
 
+            continue
+            
+        if user_input.startswith("feedback "):
+            instruction = user_input[9:].strip()
+            if not instruction:
+                print("Agent> Please provide an instruction after 'feedback'.")
+                continue
+
+            run_feedback_task(
+                instruction=instruction,
+                repo_path=repo_path,
+                build_cmd=build_cmd,
+                upload_cmd=upload_cmd,
+                serial_port=serial_port,
+                serial_baud=serial_baud,
+                model_name=model_name,
+                system_prompt=system_prompt,
+            )
             continue
 
         if user_input.lower().startswith("echo "):
