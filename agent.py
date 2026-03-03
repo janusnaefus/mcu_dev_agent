@@ -235,7 +235,7 @@ def run_feedback_task(
         log("Agent> SERIAL OUTPUT END")
 
         # Evaluation step: ask model for structured explanation + VERDICT
-        code_snippet = new_content[-4000:]  # keep prompt size under control
+        code_snippet = new_content # new_content[-4000:]  # keep prompt size under control
 
         eval_prompt = (
             "You are evaluating whether a Teensy 4.1 firmware change satisfied a task.\n"
